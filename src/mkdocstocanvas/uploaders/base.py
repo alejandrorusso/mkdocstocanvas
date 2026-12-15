@@ -177,7 +177,10 @@ _MD_LINK_PATTERN = re.compile(
 
 # Matches optional leading '!', [alt/text], and (path) — for assets
 _ASSET_PATTERN = re.compile(
-    r'(!)?\[([^\]]*)\]\(\s*([^\s\)]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)',
+    # Link text may not contain "[": otherwise an unmatched bracket in prose
+    # or math (e.g. the interval $[0,1)$) opens a "link" that swallows the
+    # next image, which is then uploaded as a plain file link.
+    r'(!)?\[([^\[\]]*)\]\(\s*([^\s\)]+)(?:\s+(?:"[^"]*"|\'[^\']*\'))?\s*\)',
 )
 
 

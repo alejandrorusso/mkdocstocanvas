@@ -54,3 +54,21 @@ def test_bare_path_falls_back_to_docs_root(tmp_path: Path):
 
     up.client.upload_file.assert_called_once()
     assert "/files/7/preview" in html
+
+
+def test_unmatched_bracket_does_not_swallow_image(tmp_path: Path):
+    # A half-open interval like $[0,1)$ must not open a "link" that runs up
+    # to the next image's "](...)" and turns it into a plain file link
+    # (?wrap=1 viewer URL, which renders nothing inside <img>).
+    (tmp_path / "img.png").write_bytes(b"png-bytes")
+    up = _uploader(tmp_path)
+    page = _page(
+        tmp_path,
+        "page.md",
+        "# P\n\nLet $U \\in [0,1)$ be uniform.\n\n![pic](img.png)\n",
+    )
+
+    html = up._prepare_content(page)
+
+    assert '<img src="https://canvas.example.com/courses/123/files/7/preview"' in html
+    assert "wrap=1" not in html
