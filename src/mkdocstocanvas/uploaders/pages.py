@@ -261,7 +261,7 @@ class PageUploader(ContentUploader):
         resolved_md_links = self._snapshot_resolved_md_links(page)
         self.pages_cache[rel] = {
             "page_title": page.title,
-            "hash": page.md5,
+            "hash": self._page_hash(page),
             "canvas_url": canvas_url,
             "page_url_slug": page_url_slug,
             "last_upload": datetime.now().isoformat(),
@@ -446,8 +446,9 @@ class PageUploader(ContentUploader):
         if self.force:
             return True
 
-        # Compute current hash
-        if md_page.md5 is None:
+        # Compute current hash (includes the page's linked local assets)
+        page_hash = self._page_hash(md_page)
+        if page_hash is None:
             return True  # Failed to compute hash, force upload
 
         rel_path = str(md_page.path.relative_to(md_page.root_path))
@@ -457,8 +458,8 @@ class PageUploader(ContentUploader):
             return True  # File not in metadata (new file)
 
         # Compare hashes
-        if cached_info.get("hash") != md_page.md5:
-            return True  # File content changed
+        if cached_info.get("hash") != page_hash:
+            return True  # Page or a linked asset changed
 
         # Re-upload if any linked page/lab now resolves to a different Canvas URL
         # than the one this page was last uploaded with.

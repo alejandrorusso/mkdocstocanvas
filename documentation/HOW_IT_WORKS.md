@@ -30,7 +30,7 @@ The cache is what makes re-runs cheap and keeps links between pages pointing at 
 
 `upload-pages` only sends what actually changed:
 
-1. **Changed files** (MD5 differs from the cache, or new) are uploaded.
+1. **Changed files** (MD5 differs from the cache, or new) are uploaded. A page's hash also covers the local files it links to (PDFs, images), so replacing only a linked file re-uploads the page and sends the new file.
 2. **Unchanged files** are skipped and reported as "Skipped".
 3. A page is also re-uploaded when any of its resolved `.md` links now point to a different Canvas URL than at its last upload (e.g. a link target changed its slug).
 4. If an uploaded page's slug changed, pages that mention it are re-uploaded in a second pass so their links stay correct.

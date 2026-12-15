@@ -6,6 +6,7 @@ resolution so that every uploader gets consistent behaviour without
 duplicating logic.
 """
 
+import hashlib
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -255,8 +256,92 @@ class ContentUploader:
         md_page.content = self._process_markdown_assets(md_page)
         md_page.content = self._resolve_page_links(md_page)
         html = process_markdown_to_html(md_page)
-        marker = make_marker(str(md_page.rel_path), md_page.md5)
+        marker = make_marker(str(md_page.rel_path), self._page_hash(md_page))
         return f"{marker}\n{html}"
+
+    @staticmethod
+    def _resolve_local_asset(
+        md_page: MarkdownPage, file_path: str, is_image: bool
+    ) -> tuple[Path, Path] | None:
+        """
+        Resolve an asset link target to ``(absolute path, docs-relative path)``.
+
+        Returns None for anything that is not a local file inside the docs
+        root: external URLs, ``mailto:`` links, anchors, ``.md`` page links
+        (handled by ``_resolve_page_links``), missing files and directories.
+        """
+        # Skip external URLs, emails, and page anchors
+        if file_path.startswith(("http://", "https://", "mailto:", "#")):
+            return None
+
+        # Skip .md links — those are handled by _resolve_page_links
+        file_lower = file_path.lower()
+        if not is_image and (
+            file_lower.endswith((".md", ".markdown")) or ".md#" in file_lower
+        ):
+            return None
+
+        docs_root_abs = md_page.root_path.resolve()
+        markdown_dir = Path(md_page.path).parent
+
+        # Resolve the local path
+        candidate = Path(file_path)
+        if file_path.startswith(("./", "../")):
+            full_path = (markdown_dir / candidate).resolve()
+        elif candidate.is_absolute():
+            full_path = candidate
+        else:
+            # Bare relative path: mkdocs resolves these relative to the
+            # page, so prefer that. Fall back to the docs root so content
+            # that relied on docs-root-relative bare paths keeps working.
+            page_rel = (markdown_dir / candidate).resolve()
+            full_path = (
+                page_rel if page_rel.exists() else (docs_root_abs / candidate).resolve()
+            )
+
+        if not full_path.exists() or full_path.is_dir():
+            return None
+
+        try:
+            rel_path = full_path.relative_to(docs_root_abs)
+        except ValueError:
+            return None
+
+        return full_path, rel_path
+
+    def _linked_assets(self, md_page: MarkdownPage) -> list[tuple[Path, Path]]:
+        """Unique, in-order local assets (images, PDFs, ...) linked from a page."""
+        seen: set[Path] = set()
+        assets: list[tuple[Path, Path]] = []
+        for match in _ASSET_PATTERN.finditer(md_page.get_content()):
+            resolved = self._resolve_local_asset(
+                md_page, match.group(3), match.group(1) == "!"
+            )
+            if resolved is not None and resolved[1] not in seen:
+                seen.add(resolved[1])
+                assets.append(resolved)
+        return assets
+
+    def _page_hash(self, md_page: MarkdownPage) -> str | None:
+        """
+        Hash that changes whenever the uploaded page would change.
+
+        Linked local assets are uploaded as part of the page, so their
+        contents are folded into the page's own hash: replacing only a
+        linked PDF or image must still trigger a re-upload. A page without
+        local assets keeps its plain hash (``md_page.md5``), so existing
+        caches and markers stay valid.
+        """
+        if md_page.md5 is None:
+            return None
+        assets = self._linked_assets(md_page)
+        if not assets:
+            return md_page.md5
+        combined = hashlib.md5(md_page.md5.encode())
+        for full_path, rel_path in assets:
+            asset_hash = compute_file_hash(full_path) or "unreadable"
+            combined.update(f"\0{rel_path.as_posix()}\0{asset_hash}".encode())
+        return combined.hexdigest()
 
     def _process_markdown_assets(self, md_page: MarkdownPage) -> str:
         """
@@ -267,49 +352,16 @@ class ContentUploader:
         (``[text](path)``).  External URLs, ``mailto:`` links, anchor-only
         links, and ``.md`` file links are left untouched.
         """
-        docs_root_abs = md_page.root_path.resolve()
-        markdown_dir = Path(md_page.path).parent
 
         def replace_asset(match: re.Match) -> str:
             is_image = match.group(1) == "!"
             text = match.group(2)
             file_path = match.group(3)
 
-            # Skip external URLs, emails, and page anchors
-            if file_path.startswith(("http://", "https://", "mailto:", "#")):
+            resolved = self._resolve_local_asset(md_page, file_path, is_image)
+            if resolved is None:
                 return match.group(0)
-
-            # Skip .md links — those are handled by _resolve_page_links
-            file_lower = file_path.lower()
-            if not is_image and (
-                file_lower.endswith((".md", ".markdown")) or ".md#" in file_lower
-            ):
-                return match.group(0)
-
-            # Resolve the local path
-            candidate = Path(file_path)
-            if file_path.startswith(("./", "../")):
-                full_path = (markdown_dir / candidate).resolve()
-            elif candidate.is_absolute():
-                full_path = candidate
-            else:
-                # Bare relative path: mkdocs resolves these relative to the
-                # page, so prefer that. Fall back to the docs root so content
-                # that relied on docs-root-relative bare paths keeps working.
-                page_rel = (markdown_dir / candidate).resolve()
-                full_path = (
-                    page_rel
-                    if page_rel.exists()
-                    else (docs_root_abs / candidate).resolve()
-                )
-
-            if not full_path.exists() or full_path.is_dir():
-                return match.group(0)
-
-            try:
-                rel_path = full_path.relative_to(docs_root_abs)
-            except ValueError:
-                return match.group(0)
+            full_path, rel_path = resolved
 
             rel_path_str = str(rel_path)
             parent_folder = f"/{rel_path.parent}".rstrip("/")
